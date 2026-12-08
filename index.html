@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Burgundy Ledger</title>
+<link rel="icon" href="assets/favicon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <a class="brand" href="#overview" aria-label="Burgundy Ledger">
+      <img src="assets/burgundy-logo.png" alt="Burgundy logo: a B in a shield tied with a ribbon">
+    </a>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidefoot">
+      <div class="savestate" id="savestate"></div>
+      <div class="muted small" id="updated"></div>
+      <button class="ghost" id="theme" type="button">Dark mode</button>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="top">
+      <div>
+        <div class="eyebrow" id="eyebrow">Your monthly ledger</div>
+        <h1 id="title"></h1>
+      </div>
+      <div class="topactions">
+        <button class="primary" id="addBtn" type="button">+ Add transaction</button>
+        <div class="period" id="period" role="group" aria-label="Month">
+          <button type="button" id="prev" aria-label="Previous month">‹</button>
+          <span id="monthLabel"></span>
+          <button type="button" id="next" aria-label="Next month">›</button>
+        </div>
+      </div>
+    </header>
+    <section id="view"></section>
+  </main>
+</div>
+
+<dialog id="dlg">
+  <form id="form" method="dialog" novalidate>
+    <h2 id="dlgTitle">Add transaction</h2>
+    <label id="typeWrap">Type<select id="fType"></select></label>
+    <label id="dateWrap">Date<input type="date" id="fDate" required></label>
+    <label><span id="fNameLabel">Description</span><input type="text" id="fName" placeholder="e.g. Condis" autocomplete="off" required></label>
+    <label><span id="amtLabel">Amount (€)</span><input type="text" id="fAmount" inputmode="decimal" placeholder="0,00" autocomplete="off" required></label>
+    <label id="planWrap" hidden>Expected amount (€)<input type="text" id="fPlan" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
+    <label id="catWrap">Category<select id="fCat"></select></label>
+    <label id="newCatWrap" hidden>New category name<input type="text" id="fNewCat" autocomplete="off"></label>
+    <div class="formerr" id="formerr" role="alert"></div>
+    <div class="formbtns"><button type="button" class="ghost" id="cancel">Cancel</button><button type="submit" class="primary" id="saveBtn">Save</button></div>
+    <div class="note" id="saveNote"></div>
+  </form>
+</dialog>
+<dialog id="bdlg" class="wide">
+  <form id="bForm" method="dialog" novalidate>
+    <h2 id="bTitle">Budget</h2>
+    <div class="note" style="margin:0">Set what you plan to bring in and spend this month. Changes apply to this month only; new categories appear in every month with a planned amount of 0.</div>
+    <div id="bBody"></div>
+    <div class="formerr" id="bErr" role="alert"></div>
+    <div class="formbtns"><button type="button" class="ghost" id="bCancel">Cancel</button><button type="submit" class="primary">Save budget</button></div>
+  </form>
+</dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
