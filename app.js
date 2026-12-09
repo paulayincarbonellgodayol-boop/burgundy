@@ -8,6 +8,16 @@
   const HEADER = '// Burgundy Ledger data. Edited from the website (Add transaction) or by Claude.\n// Dates are YYYY-MM-DD. Reload index.html to see changes made by Claude.\nwindow.LEDGER_DATA = ';
   const monthKeys = () => Object.keys(D.months).sort();
   let month = monthKeys().slice(-1)[0];
+  const ICONS = {
+    overview: '<path d="M4 11.5 12 4l8 7.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/>',
+    budget: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9.5h17M7.5 14.5h3"/>',
+    transactions: '<path d="M7 7h12M16 3.5 19.5 7 16 10.5M17 17H5M8 13.5 4.5 17 8 20.5"/>',
+    calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+    funds: '<ellipse cx="12" cy="7" rx="7" ry="3"/><path d="M5 7v5c0 1.7 3.1 3 7 3s7-1.3 7-3V7M5 12v5c0 1.7 3.1 3 7 3s7-1.3 7-3v-5"/>',
+    goals: '<path d="M5.5 21V4M5.5 4.5h11l-2 4 2 4h-11"/>',
+    insights: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+  };
+  const icon = (id) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[id] || ''}</svg>`;
   const views = [
     ['overview', '◫', 'Overview', 'A little more clarity.'],
     ['budget', '▤', 'Budget', 'Plan against reality.'],
@@ -275,7 +285,7 @@
       for (let d = 1; d <= days; d++) {
         const o = byDay[d], tot = o ? sum(Object.values(o), (v) => v) : 0, iso = `${month}-${String(d).padStart(2, '0')}`;
         const bubbles = o ? Object.entries(o).sort((a, b) => b[1] - a[1]).map(([n, v]) => `<i class="bub" data-cat="${esc(n)}" style="width:${rad(v) * 2}px;height:${rad(v) * 2}px;background:${colorOf(n)}" title="${esc(n)}: ${eur(v)}"></i>`).join('') : '';
-        cells += `<button type="button" class="calc ${iso === tdy ? 'today' : ''} ${o ? 'has' : ''}" data-day="${iso}"><span class="dn">${d}</span>${tot ? `<span class="dt">${eur(tot)}</span>` : ''}<span class="bubs">${bubbles}</span></button>`;
+        cells += `<button type="button" class="calc ${iso === tdy ? 'today' : ''} ${o ? 'has' : ''}" data-day="${iso}" style="--i:${d}"><span class="dn">${d}</span>${tot ? `<span class="dt">${eur(tot)}</span>` : ''}<span class="bubs">${bubbles}</span></button>`;
       }
       const tot = sum(dated, (t) => t.amount);
       return `<div class="panel"><div class="panelhead"><div><div class="big">${eur(tot)}</div><div class="muted small">spent in ${esc(m.label)}${dated.length ? ` · bigger bubble = more spent on that category that day · click several days (or shift-click) to add them up` : ''}</div></div></div>
@@ -517,12 +527,13 @@
   }
 
   /* ---------- shell ---------- */
+  let lastSig = '';
   function route() {
     const keys = monthKeys();
     if (!D.months[month]) month = keys.slice(-1)[0];
     const id = (location.hash || '#overview').slice(1), v = views.find((x) => x[0] === id) || views[0];
     const m = D.months[month], k = calc(m);
-    $('#nav').innerHTML = views.map((x) => `<a href="#${x[0]}" class="${x[0] === v[0] ? 'active' : ''}"><span class="ico">${x[1]}</span><span>${x[2]}</span></a>`).join('');
+    $('#nav').innerHTML = views.map((x) => `<a href="#${x[0]}" class="${x[0] === v[0] ? 'active' : ''}"><span class="ico">${icon(x[0])}</span><span class="lbl" data-short="${x[2] === 'Transactions' ? 'Entries' : x[2] === 'Sinking funds' ? 'Funds' : ''}">${x[2]}</span></a>`).join('');
     $('#eyebrow').textContent = v[2] === 'Overview' ? 'Your monthly ledger' : v[2];
     $('#title').innerHTML = v[0] === 'overview' ? '<b>BURGUNDY.</b> <span>Money with intention</span>' : esc(v[3]);
     $('#monthLabel').textContent = m.label;
@@ -530,6 +541,7 @@
     $('#prev').disabled = i <= 0; $('#next').disabled = false;
     const last = i >= keys.length - 1; $('#next').textContent = last ? '+' : '›'; $('#next').title = last ? 'Create next month' : 'Next month'; $('#next').setAttribute('aria-label', last ? 'Create next month' : 'Next month');
     if (!$('#updated').textContent.startsWith('Saved')) $('#updated').textContent = 'Updated ' + fmtLong(D.updated);
+    const sig = id + '|' + month; $('#view').classList.toggle('enter', sig !== lastSig); lastSig = sig; // motion plays when you arrive somewhere, not on every save
     $('#view').innerHTML = V[v[0]](m, k);
     if (v[0] === 'transactions') wireTransactions(m); else if (v[0] === 'calendar') wireCalendar(m); else wireRowButtons();
     if (v[0] === 'budget') $('#editBudget').onclick = openBudgetEditor;
