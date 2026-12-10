@@ -18,10 +18,10 @@ Double-click `index.html`. There is nothing to install and no internet connectio
 |---|---|
 | **Overview** | Income, expenses, excess and excess rate for the month, a "Budget at a glance" summary, a spending donut chart, latest transactions and goals. |
 | **Budget** | The full monthly plan: planned vs actual for every income line and category, grouped by Fixed, Sinking funds, Flexible and Excess. |
-| **Transactions** | Every transaction in the month. Filter by type and by one or more categories at once. The total updates with the filter. |
-| **Calendar** | A month grid showing what was spent each day. Each day has bubbles per category (bigger bubble = more spent), a colour-coded key underneath (tap a category to highlight it), and tapping a day lists its transactions. |
-| **Sinking funds** | Money set aside for future costs (Christmas gifts, China trip, gifts), with progress bars, weekly or monthly contribution and due date. |
-| **Goals** | Longer-term goals (Home Renovation, Emergency fund) with target, saved amount, monthly contribution and status. |
+| **Transactions** | Every transaction in the month, printed as receipts: one per type (income, fixed, sinking funds, flexible, savings), each with its own paper colour. Filter by type and by one or more categories. Long receipts show the first lines with a "Show all" button. |
+| **Calendar** | A month grid showing what was spent each day. Each day has squishy bubbles per category, scattered inside the day (bigger bubble = more spent; tap a day and they wobble), a colour-coded key underneath, and a "Biggest splurge" marker for the month. Select several days to add them up. |
+| **Sinking funds** | Money set aside for future costs, shown as glass jars that fill up. A full jar gets the bow and a burst of confetti. Each jar has **Contribute** and **Edit** buttons. |
+| **Goals** | Longer-term goals shown the same way, with target, saved amount, due date and status. |
 | **Insights** | Spending patterns and comparisons for the month. |
 
 Use the arrows next to the month name to move between months. There is also a dark mode button in the sidebar.
@@ -37,12 +37,20 @@ Use the arrows next to the month name to move between months. There is also a da
 - The **+** at the end of the month switcher creates the next month using the previous month's plan, then opens the budget editor.
 - Excess entries are money set aside, so they are not counted as spending.
 
+## Jars, budget and income
+
+- **Contribute** on a jar adds a real transaction to the month you pick, so the budget and the jar always agree. You can also take money out.
+- Each jar **follows a budget category** (choose it in **Edit**). Money put into that category fills the jar.
+- The amount to put in each week or month is **calculated** from the target, what is saved so far, the due date and how often you pay, so it changes when any of those do.
+- **Jars as income:** when adding an **Income** transaction, "Comes out of a jar?" lets you pay out of a sinking fund or goal, for example money used on a trip. It lowers the jar and counts as income that month.
+- A **PAID** stamp appears on fixed expenses and sinking funds once what you have spent reaches the planned amount.
+
 ## Saving
 
 Changes are written straight into `data.js`.
 
 1. Open the site in **Chrome or Edge**.
-2. Click **Connect** in the sidebar and select `data.js` once. The browser may ask for permission again in a new session.
+2. Click **Connect** in the sidebar (on a narrow window or phone it is the bar at the top of the page) and select `data.js` once. The browser may ask for permission again in a new session.
 3. After that, everything I add, edit or delete is saved to the file.
 
 In other browsers, changes are kept as a draft in the browser, and the **Download data.js** button lets me save the file manually. If `data.js` was changed outside the site, the site refuses to overwrite it, which protects against losing data.
@@ -68,5 +76,4 @@ I can also send Claude a receipt photo or just tell it about a purchase, expense
 ## Not built yet
 
 - Debts and Net worth
-- Linking sinking fund contributions to the Sinking funds page balances
 - Google Sheets sync

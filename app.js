@@ -92,7 +92,7 @@
   const idb = () => new Promise((res, rej) => { const r = indexedDB.open('burgundy-demo', 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   const idbGet = async () => { try { const db = await idb(); return await new Promise((res) => { const q = db.transaction('h').objectStore('h').get('data'); q.onsuccess = () => res(q.result); q.onerror = () => res(null); }); } catch (e) { return null; } };
   const idbSet = async (h) => { try { const db = await idb(); db.transaction('h', 'readwrite').objectStore('h').put(h, 'data'); } catch (e) {} };
-  const serialize = () => { D.updated = today(); return HEADER + JSON.stringify(D, null, 1) + ';\n'; };
+  const serialize = () => { syncFunds(); D.updated = today(); return HEADER + JSON.stringify(D, null, 1) + ';\n'; };
 
   async function connect() {
     try {
@@ -122,11 +122,15 @@
   }
   function renderState() {
     const el = $('#savestate');
-    if (status === 'ready') el.innerHTML = '<span class="ok">● Saving to data.js</span>';
-    else if (status === 'unsupported') el.innerHTML = `<span>Saving straight to the file needs Chrome or Edge.${hasDraft ? ' Your changes are held in this browser.' : ''}</span><button class="ghost" id="dl" type="button">Download data.js</button>`;
-    else el.innerHTML = `<span>${status === 'needs-permission' ? 'Allow saving to data.js' : 'Connect data.js to save changes'}</span><button class="ghost" id="conn" type="button">${status === 'needs-permission' ? 'Allow' : 'Connect'}</button>`;
-    const c = $('#conn'); if (c) c.onclick = async () => { if (handle) { if ((await handle.requestPermission({ mode: 'readwrite' })) === 'granted') { status = 'ready'; renderState(); } } else await connect(); };
-    const d = $('#dl'); if (d) d.onclick = download;
+    let top = $('#topsave'); if (!top) { top = document.createElement('div'); top.id = 'topsave'; top.className = 'topsave'; (document.querySelector('.main') || document.body).prepend(top); }
+    const html = (k) => status === 'ready' ? '<span class="ok">● Saving to data.js</span>'
+      : status === 'unsupported' ? `<span>Saving straight to the file needs Chrome or Edge.${hasDraft ? ' Your changes are held in this browser.' : ''}</span><button class="ghost" id="dl${k}" type="button">Download data.js</button>`
+      : `<span>${status === 'needs-permission' ? 'Allow saving to data.js' : 'Connect data.js to save changes'}</span><button class="ghost" id="conn${k}" type="button">${status === 'needs-permission' ? 'Allow' : 'Connect'}</button>`;
+    el.innerHTML = html(''); top.innerHTML = html('2');
+    ['', '2'].forEach((k) => {
+      const c = $('#conn' + k); if (c) c.onclick = async () => { if (handle) { if ((await handle.requestPermission({ mode: 'readwrite' })) === 'granted') { status = 'ready'; renderState(); } } else await connect(); };
+      const d = $('#dl' + k); if (d) d.onclick = download;
+    });
   }
   async function restore() {
     if (!fsa) return;
@@ -153,7 +157,7 @@
     const list = getGroup(m, op.type);
     let c = list.find((x) => x.name.toLowerCase() === op.category.toLowerCase());
     if (!c) { c = { id: slug(op.category), name: op.category, planned: 0, transactions: [] }; list.push(c); }
-    c.transactions.push({ id: op.id, date: op.date, name: op.name, amount: op.amount });
+    c.transactions.push({ id: op.id, date: op.date, name: op.name, amount: op.amount, ...(op.fund ? { fund: op.fund } : {}) });
     syncCategories();
   }
   const removeTxById = (id) => Object.values(D.months).forEach((m) => ALLG.forEach((g) => getGroup(m, g.key).forEach((c) => { c.transactions = c.transactions.filter((t) => t.id !== id); })));
@@ -184,8 +188,8 @@
     const expP = fixP + sinP + flxP, expA = fixA + sinA + flxA;
     return { inc, fix, sin, flex, alloc, incP, incA, fixP, fixA, sinP, sinA, flxP, flxA, expP, expA, exP: incP - expP, exA: incA - expA, allocA: sum(alloc, (c) => c.actual) };
   }
-  function allTx(m) {
-    return GROUPS.flatMap((g) => getGroup(m, g.key).flatMap((c) => c.transactions.map((t) => ({ ...t, category: c.name, group: g.key }))))
+  function allTx(m, withIncome) {
+    return (withIncome ? ALLG : GROUPS).flatMap((g) => getGroup(m, g.key).flatMap((c) => c.transactions.map((t) => ({ ...t, category: c.name, group: g.key }))))
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }
 
@@ -214,20 +218,133 @@
     { name: 'Flexible expenses', value: mode === 'plan' ? k.flxP : k.flxA, color: palette[0] },
     { name: 'Your excess', value: Math.max(mode === 'plan' ? k.exP : k.exA, 0), color: palette[4] },
   ];
-  const fundCard = (f, goal) => {
-    const left = Math.max(f.target - f.saved, 0), p = pct(f.saved, f.target);
-    return `<div class="panel"><div class="item" style="padding-top:0"><div class="grow"><b>${esc(f.name)}</b><div class="muted small">${f.due ? 'by ' + fmtLong(f.due) : ''}</div></div>
-      ${goal ? `<span class="tag ${f.status === 'paused' ? 'paused' : ''}">${f.status}</span>` : ''}</div>
-      <div class="big">${eur(f.saved)} <span class="muted small">of ${eur(f.target)}</span></div>
-      <div class="bar" style="height:8px;margin:12px 0"><i style="width:${p}%"></i></div>
-      <div class="muted small">${p.toFixed(0)}% · ${eur(left)} to go${f.status === 'paused' ? ' · contributions paused' : ` · ${eur(f.contribution)} per ${f.every}`}</div></div>`;
+  // Savings jars: the level rises with what is saved; a full jar wears the bow and throws confetti once when you arrive.
+  const JAR_COLORS = ['#d9a3ab', '#f0c94a', '#8fb573', '#e0344f', '#9a6fa3', '#e8a23a'];
+  let jarN = 0;
+  const jarSvg = (p, color, paused) => {
+    const id = 'jar' + (++jarN), full = p >= 100, y = 100 - 76 * Math.min(p, 100) / 100;
+    const body = 'M18 28 Q18 22 24 22 H56 Q62 22 62 28 V94 Q62 104 52 104 H28 Q18 104 18 94 Z';
+    const bits = full ? Array.from({ length: 14 }, (_, n) => { const a = (n / 14) * Math.PI * 2, d = 38 + (n % 3) * 12; return `<i class="cf" style="--x:${Math.round(Math.cos(a) * d)}px;--y:${Math.round(Math.sin(a) * d - 14)}px;--r:${n * 47}deg;--c:${JAR_COLORS[n % JAR_COLORS.length]};animation-delay:${(n % 4) * 40}ms"></i>`; }).join('') : '';
+    return `<div class="jarbox${paused ? ' paused' : ''}${full ? ' full' : ''}"><svg viewBox="0 0 80 112" role="img" aria-label="${Math.round(p)}% full"><defs><clipPath id="${id}"><path d="${body}"/></clipPath></defs>
+      <path d="${body}" fill="#fff" fill-opacity=".45"/>
+      <g clip-path="url(#${id})">${p > 0 ? `<g class="liq" style="--lift:${(100 - y).toFixed(1)}px"><path d="M12 ${y} Q22 ${y - 4} 32 ${y} T52 ${y} T72 ${y} V112 H12 Z" fill="${color}"/><circle cx="30" cy="${y + 14}" r="2" fill="#fff" fill-opacity=".55"/><circle cx="46" cy="${y + 26}" r="3" fill="#fff" fill-opacity=".4"/></g>` : ''}</g>
+      <path d="${body}" fill="none" stroke="#53001d" stroke-width="1.6" stroke-linejoin="round"/><path d="M25 38 V78" stroke="#fff" stroke-width="2.4" stroke-linecap="round" opacity=".7"/>
+      <rect x="20" y="10" width="40" height="11" rx="3.5" fill="#f6e4e7" stroke="#53001d" stroke-width="1.4"/>${full ? '<use href="#jarbow" transform="translate(40 58) scale(.52)"/>' : ''}</svg>${bits}</div>`;
   };
+  // ---- jars are linked to the budget: money put in = transactions in the linked category, money used = income marked as coming from the jar ----
+  const jarList = () => [...D.sinkingFunds.map((f) => ({ f, goal: false })), ...D.goals.map((f) => ({ f, goal: true }))];
+  const groupCats = (g) => [...new Set(Object.values(D.months).flatMap((m) => getGroup(m, g).map((c) => c.name)))];
+  const sumTx = (g, test) => Object.values(D.months).reduce((a, m) => a + getGroup(m, g).reduce((b, c) => b + c.transactions.filter((t) => test(t, c)).reduce((x, t) => x + t.amount, 0), 0), 0);
+  function syncFunds() {
+    jarList().forEach(({ f, goal }) => {
+      if (!f.id) f.id = 'j' + slug(f.name) + Math.random().toString(36).slice(2, 5);
+      const g = goal ? 'excess' : 'sinking';
+      if (f.link === undefined) f.link = groupCats(g).find((n) => n.toLowerCase() === f.name.toLowerCase()) || '';
+      const dep = f.link ? sumTx(g, (t, c) => c.name.toLowerCase() === f.link.toLowerCase()) : 0, out = sumTx('income', (t) => t.fund === f.id);
+      if (f.base === undefined) f.base = Math.round((f.saved - dep + out) * 100) / 100;
+      f.saved = Math.round((f.base + dep - out) * 100) / 100;
+    });
+  }
+  // What you need to put in each week or month to reach the target by the due date. Always recalculated, never typed in.
+  const periodsLeft = (due, every) => {
+    const days = Math.round((new Date(due + 'T00:00:00') - new Date(today() + 'T00:00:00')) / 864e5);
+    return days <= 0 ? 1 : Math.max(1, Math.ceil(every === 'week' ? days / 7 : days / 30.4375));
+  };
+  const needPer = (f) => (!f.due || !(f.target > f.saved) ? 0 : Math.ceil((f.target - f.saved) / periodsLeft(f.due, f.every) * 100) / 100);
+  const fundCard = (f, goal) => {
+    const left = Math.max(f.target - f.saved, 0), p = pct(f.saved, f.target), paused = f.status === 'paused';
+    return `<div class="panel jar"><div>${jarSvg(p, JAR_COLORS[(jarN) % JAR_COLORS.length], paused)}</div><div class="jarinfo"><div class="item" style="padding:0;border:0"><div class="grow"><b>${esc(f.name)}</b><div class="muted small">${f.due ? 'by ' + fmtLong(f.due) : ''}</div></div>
+      ${goal ? `<span class="tag ${paused ? 'paused' : ''}">${p >= 100 ? 'reached' : f.status}</span>` : p >= 100 ? '<span class="tag">full</span>' : ''}</div>
+      <div class="big" style="margin-top:6px">${eur(f.saved)} <span class="muted small">of ${eur(f.target)}</span></div>
+      <div class="muted small" style="margin-top:6px">${p.toFixed(0)}% · ${eur(left)} to go${paused ? ' · contributions paused' : p >= 100 ? '' : f.due ? ` · ${eur(needPer(f))} per ${f.every === 'week' ? 'week' : 'month'}${f.due < today() ? ' (overdue)' : ''}` : ' · add a due date to see what to put in'}</div>
+      ${f.link ? `<div class="muted small" style="margin-top:4px">Linked to “${esc(f.link)}” in your budget</div>` : ''}<div class="jarbtns"><button type="button" class="primary sm" data-act="contrib" data-goal="${goal ? 1 : 0}" data-i="${(goal ? D.goals : D.sinkingFunds).indexOf(f)}">Contribute</button><button type="button" class="ghost sm" data-act="edit" data-goal="${goal ? 1 : 0}" data-i="${(goal ? D.goals : D.sinkingFunds).indexOf(f)}">Edit</button></div></div></div>`;
+  };
+  // Contribute to a jar, or edit / remove it.
+  const fdlg = document.createElement('dialog'); fdlg.id = 'fdlg';
+  fdlg.innerHTML = '<form id="fForm" method="dialog" novalidate><h2 id="fTitle"></h2><div id="fBody" style="display:grid;gap:14px"></div><div class="formerr" id="fErr" role="alert"></div><div class="formbtns"><button type="button" class="ghost" id="fDel" hidden>Delete</button><span style="flex:1"></span><button type="button" class="ghost" id="fCancel">Cancel</button><button type="submit" class="primary" id="fSave">Save</button></div></form>';
+  document.body.appendChild(fdlg);
+  let fctx = null;
+  const fv = (id) => document.getElementById(id).value;
+  function openFund(mode, goal, i) {
+    const f = (goal ? D.goals : D.sinkingFunds)[i]; if (!f) return;
+    fctx = { mode, goal, i }; $('#fErr').textContent = ''; $('#fDel').hidden = mode !== 'edit';
+    $('#fTitle').textContent = mode === 'contrib' ? `Add to ${f.name}` : `Edit ${f.name}`;
+    $('#fSave').textContent = mode === 'contrib' ? 'Add to jar' : 'Save';
+    $('#fBody').innerHTML = mode === 'contrib'
+      ? `<label>What are you doing?<select id="cSign"><option value="1">Putting money in</option><option value="-1">Taking money out</option></select></label>
+         <label>Amount (€)<input type="text" id="cAmt" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
+         <label>Date<input type="date" id="cDate" value="${today()}"></label>
+         <label>Note (optional)<input type="text" id="cNote" placeholder="e.g. Flights, or what you used it for" autocomplete="off"></label>
+         <div class="muted small">${eur(f.saved)} saved of ${eur(f.target)} so far.</div>`
+      : `<label>Name<input type="text" id="eName" value="${esc(f.name)}" autocomplete="off"></label>
+         <label>Target (€)<input type="text" id="eTarget" inputmode="decimal" value="${String(f.target).replace('.', ',')}" autocomplete="off"></label>
+         <label>Saved so far (€)<input type="text" id="eSaved" inputmode="decimal" value="${String(f.saved).replace('.', ',')}" autocomplete="off"></label>
+         <label>Due date<input type="date" id="eDue" value="${esc(f.due || '')}"></label>
+         <label>Budget category it follows<select id="eLink"><option value="">None yet (created on the first contribution)</option>${groupCats(goal ? 'excess' : 'sinking').map((n) => `<option value="${esc(n)}"${(f.link || '').toLowerCase() === n.toLowerCase() ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+         <label>How often will you put money in?<select id="eEvery"><option value="week"${f.every === 'week' ? ' selected' : ''}>every week</option><option value="month"${f.every !== 'week' ? ' selected' : ''}>every month</option></select></label>
+         ${goal ? `<label>Status<select id="eStatus"><option value="active"${f.status !== 'paused' ? ' selected' : ''}>Active</option><option value="paused"${f.status === 'paused' ? ' selected' : ''}>Paused</option></select></label>` : ''}`;
+    if (mode === 'edit') {
+      $('#fBody').insertAdjacentHTML('beforeend', '<div class="muted small" id="ePlan"></div>');
+      const plan = () => { const t = num(fv('eTarget')), sv = num(fv('eSaved')), du = fv('eDue'), ev = fv('eEvery'); $('#ePlan').textContent = !du ? 'Add a due date to see what to put in.' : !(t > sv) ? 'This jar is full. Nothing more to put in.' : `To reach ${eur(t)} by ${fmtLong(du)} you need about ${eur(needPer({ target: t, saved: sv, due: du, every: ev }))} per ${ev}.`; };
+      ['eTarget', 'eSaved', 'eDue', 'eEvery'].forEach((id) => document.getElementById(id).addEventListener('input', plan)); plan();
+    }
+    fdlg.showModal(); (document.getElementById(mode === 'contrib' ? 'cAmt' : 'eName')).focus();
+  }
+  document.addEventListener('click', (e) => { const b = e.target.closest('.jarbtns button'); if (b) openFund(b.dataset.act, b.dataset.goal === '1', +b.dataset.i); });
+  $('#fCancel').onclick = () => fdlg.close();
+  $('#fDel').onclick = async () => {
+    const { goal, i } = fctx, arr = goal ? D.goals : D.sinkingFunds, f = arr[i];
+    if (!confirm(`Delete "${f.name}"? This removes the jar, not any transactions.`)) return;
+    if (!(await ensureWritable())) return;
+    arr.splice(i, 1); await persist(); fdlg.close(); route(); toast(`${f.name} removed.`);
+  };
+  $('#fForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const { mode, goal, i } = fctx, f = (goal ? D.goals : D.sinkingFunds)[i];
+    if (mode === 'contrib') {
+      const amt = num(fv('cAmt')), sign = +fv('cSign'), date = fv('cDate');
+      if (!(amt > 0)) { $('#fErr').textContent = 'Please enter an amount above zero.'; return; }
+      if (sign < 0 && amt > f.saved) { $('#fErr').textContent = `There is only ${eur(f.saved)} in this jar.`; return; }
+      if (!(await ensureWritable())) return;
+      const note = cap(fv('cNote')), g = goal ? 'excess' : 'sinking';
+      if (sign > 0) { if (!f.link) f.link = f.name; applyOp({ id: newId(), type: g, date, name: note || 'Contribution', amount: amt, category: f.link }); }
+      else applyOp({ id: newId(), type: 'income', date, name: note || `Used from ${f.name}`, amount: amt, category: `From ${f.name}`, fund: f.id });
+      month = date.slice(0, 7); syncFunds();
+      await persist(); fdlg.close(); route();
+      toast(sign > 0 ? (f.saved >= f.target ? `${f.name} is full. Well done!` : `${eur(amt)} added to ${f.name}.`) : `${eur(amt)} taken out of ${f.name}.`);
+    } else {
+      const name = cap(fv('eName')), target = num(fv('eTarget')), saved = num(fv('eSaved'));
+      if (!name) { $('#fErr').textContent = 'Please add a name.'; return; }
+      if (!(target > 0)) { $('#fErr').textContent = 'Please enter a target above zero.'; return; }
+      if (!(saved >= 0)) { $('#fErr').textContent = 'Saved so far cannot be negative.'; return; }
+      if (!(await ensureWritable())) return;
+      Object.assign(f, { name, target, due: fv('eDue') || undefined, every: fv('eEvery'), link: fv('eLink') });
+      syncFunds(); f.base = Math.round((f.base + saved - f.saved) * 100) / 100; syncFunds(); // "saved so far" nudges the opening balance
+      f.contribution = needPer(f); // kept in data.js so the file always shows the current plan
+      if (goal) f.status = fv('eStatus');
+      D.updated = today(); await persist(); fdlg.close(); route(); toast(`${name} updated.`);
+    }
+  });
+  // the bow, defined once for every full jar
+  document.body.insertAdjacentHTML('beforeend', '<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><g id="jarbow" fill="#53001d"><path d="M0 0 C-10 -14 -30 -20 -38 -10 C-44 -2 -34 10 -18 8 C-10 7 -4 3 0 0 Z"/><path d="M0 0 C10 -14 30 -20 38 -10 C44 -2 34 10 18 8 C10 7 4 3 0 0 Z"/><path d="M-3 3 C-9 14 -15 24 -26 36 L-18 34 L-13 41 C-10 28 -6 16 0 5 Z"/><path d="M3 3 C9 14 15 24 26 36 L18 34 L13 41 C10 28 6 16 0 5 Z"/><ellipse cx="0" cy="0" rx="5" ry="6.5"/></g></defs></svg>');
+  // Every list of transactions is printed as receipts: one per type, each with its own paper, header and sign-off.
+  const RCPT = {
+    income: { title: 'Income', foot: 'Thank you for your hard work.', sign: '+' },
+    fixed: { title: 'Fixed expenses', foot: 'See you next month.', sign: '−' },
+    sinking: { title: 'Sinking funds', foot: 'Future you says thanks.', sign: '−' },
+    flexible: { title: 'Flexible expenses', foot: 'Treat yourself, with intention.', sign: '−' },
+    excess: { title: 'Savings', foot: 'Well done.', sign: '' },
+  };
+  const rcptOpen = new Set();
+  document.addEventListener('click', (e) => { const b = e.target.closest('.rmore'); if (!b) return; rcptOpen.has(b.dataset.g) ? rcptOpen.delete(b.dataset.g) : rcptOpen.add(b.dataset.g); route(); });
   function txTable(list, opts = {}) {
-    if (!list.length) return '<div class="empty">No transactions found.</div>';
-    const spent = sum(list.filter((t) => t.group !== 'excess'), (t) => t.amount);
-    return `<table><thead><tr><th>Description</th>${opts.compact ? '' : '<th>Date</th>'}<th>Category</th><th class="r">Amount</th>${opts.del ? '<th></th>' : ''}</tr></thead><tbody>
-      ${list.map((t) => `<tr><td><b style="font-weight:500">${esc(t.name)}</b>${t.group !== 'flexible' ? `<div class="muted small">${GL[t.group]}</div>` : ''}</td>${opts.compact ? '' : `<td class="muted">${fmtDate(t.date)}</td>`}<td><span class="pill">${esc(t.category)}</span></td><td class="r">${t.group === 'excess' ? '' : '−'}${eur(t.amount)}</td>${opts.del ? `<td class="r" style="white-space:nowrap">${actBtns(t.id, t.name)}</td>` : ''}</tr>`).join('')}</tbody>
-      ${opts.total ? `<tfoot><tr><td>Total spent</td>${opts.compact ? '' : '<td></td>'}<td></td><td class="r">−${eur(spent)}</td>${opts.del ? '<td></td>' : ''}</tr></tfoot>` : ''}</table>`;
+    if (!list.length) return '<div class="empty">Nothing here. A suspiciously quiet wallet.</div>';
+    return `<div class="rcpts">${['income', 'fixed', 'sinking', 'flexible', 'excess'].filter((g) => list.some((t) => t.group === g)).map((g) => {
+      const all = list.filter((t) => t.group === g), R = RCPT[g], open = rcptOpen.has(g), items = all.length > 10 && !open ? all.slice(0, 8) : all;
+      return `<div class="rwrap"><article class="rcpt rcpt-${g}"><header><span>${R.title}</span><span>${all.length} item${all.length === 1 ? '' : 's'}</span></header>
+        <div class="rlines">${items.map((t) => `<div class="rl"><div class="rd"><div class="rn"><b>${esc(t.name)}</b><span class="dots" aria-hidden="true"></span></div><small>${opts.compact || !t.date ? '' : fmtDate(t.date) + ' · '}${esc(t.category)}</small></div><span class="rm">${R.sign}${eur(t.amount)}</span>${opts.del ? `<span class="racts">${actBtns(t.id, t.name)}</span>` : ''}</div>`).join('')}</div>
+        ${all.length > 10 ? `<button type="button" class="rmore" data-g="${g}">${open ? 'Show fewer' : `Show all ${all.length}`}</button>` : ''}<div class="rtotal"><span>Total</span><span>${R.sign}${eur(sum(all, (t) => t.amount))}</span></div><div class="rbar" aria-hidden="true"></div><footer>${R.foot}</footer></article></div>`;
+    }).join('')}</div>`;
   }
 
   /* ---------- views ---------- */
@@ -242,7 +359,7 @@
       <div class="grid"><div class="col">
         <div class="panel"><div class="panelhead"><h2>Budget at a glance</h2><a class="link" href="#budget">Full budget →</a></div>
           ${barRow('Income', '', k.incP, k.incA, ['EXPECTED', 'ACTUAL'])}${barRow('Fixed expenses', '', k.fixP, k.fixA)}${barRow('Sinking funds', '', k.sinP, k.sinA)}${barRow('Flexible expenses', '', k.flxP, k.flxA)}</div>
-        <div class="panel"><div class="panelhead"><h2>Latest transactions</h2><a class="link" href="#transactions">See all →</a></div>${txTable(allTx(m).slice(0, 6), { del: true })}</div></div>
+        <div class="panel"><div class="panelhead"><h2>Latest transactions</h2><a class="link" href="#transactions">See all →</a></div>${txTable(allTx(m, true).slice(0, 6), { del: true })}</div></div>
         <div class="col">
         <div class="panel"><div class="panelhead"><h2>How am I spending?</h2></div>${donut(spendParts(k, 'actual'), 'Actual', eur(k.incA))}</div>
         <div class="panel"><div class="panelhead"><h2>Goals</h2><a class="link" href="#goals">All →</a></div>
@@ -250,20 +367,20 @@
         </div></div>`;
     },
     budget(m, k) {
-      const cat = (c, isInc) => {
+      const cat = (c, isInc, stamp) => {
         const left = c.planned - c.actual;
-        return `<details class="cat"><summary><div class="row"><div class="name"><span class="chev">›</span>${esc(c.name)}<small>${c.transactions.length} entr${c.transactions.length === 1 ? 'y' : 'ies'}</small></div>
+        return `<details class="cat"><summary><div class="row"><div class="name"><span class="chev">›</span>${esc(c.name)}${stamp && c.actual > 0 && c.actual >= c.planned ? '<span class="paid" title="Settled for this month">Paid</span>' : ''}<small>${c.transactions.length} entr${c.transactions.length === 1 ? 'y' : 'ies'}</small></div>
           <div class="num"><small>${isInc ? 'Expected' : 'Planned'}</small>${eur(c.planned)}</div><div class="num"><small>${isInc ? 'Real' : 'Actual'}</small>${eur(c.actual)}</div>
           <div class="barcell"><div class="num ${isInc ? 'pos' : left < 0 ? 'neg' : 'pos'}" style="font-size:12px">${isInc ? (left < 0 ? eur(-left) + ' above plan' : left > 0 ? eur(left) + ' to go' : 'on plan') : left < 0 ? eur(-left) + ' over' : eur(left) + ' left'}</div><div class="bar ${!isInc && left < 0 ? 'over' : ''}"><i style="width:${pct(c.actual, c.planned || c.actual)}%"></i></div></div></div></summary>
           <div class="tx">${[...c.transactions].sort((a, b) => (b.date || '').localeCompare(a.date || '')).map((t) => `<div><span>${fmtDate(t.date)} · <b>${esc(t.name)}</b></span><span>${eur(t.amount)} ${actBtns(t.id, t.name)}</span></div>`).join('') || '<div>Nothing yet</div>'}</div></details>`;
       };
-      const list = (arr, isInc) => (arr.length ? arr.map((c) => cat(c, isInc)).join('') : '<div class="empty">Nothing here yet. Use “Add transaction” and choose this type to create the first category.</div>');
+      const list = (arr, isInc, stamp) => (arr.length ? arr.map((c) => cat(c, isInc, stamp)).join('') : '<div class="empty">Nothing here yet, a suspiciously quiet wallet. Use “Add transaction” and choose this type to create the first category.</div>');
       return `<div class="panel">
         <div class="panelhead"><div class="muted small">Plan for ${esc(m.label)}. Planned amounts are per month, so changing them here never touches other months.</div><button class="primary" id="editBudget" type="button">Edit budget</button></div>
         <div class="sec" style="padding-top:0"><span>Income</span><span>${eur(k.incA)} / ${eur(k.incP)}</span></div>
         ${list(k.inc, true)}
-        <div class="sec"><span>Fixed expenses</span><span>${eur(k.fixA)} / ${eur(k.fixP)}</span></div>${list(k.fix)}
-        <div class="sec"><span>Sinking funds</span><span>${eur(k.sinA)} / ${eur(k.sinP)}</span></div>${list(k.sin)}
+        <div class="sec"><span>Fixed expenses</span><span>${eur(k.fixA)} / ${eur(k.fixP)}</span></div>${list(k.fix, false, true)}
+        <div class="sec"><span>Sinking funds</span><span>${eur(k.sinA)} / ${eur(k.sinP)}</span></div>${list(k.sin, false, true)}
         <div class="sec"><span>Flexible expenses</span><span>${eur(k.flxA)} / ${eur(k.flxP)}</span></div>${list(k.flex)}
         <div class="sec"><span>Your excess</span><span>${eur(k.exA)} / ${eur(k.exP)}</span></div>
         <div class="muted small" style="margin-bottom:4px">Set aside so far: ${eur(k.allocA)}</div>${list(k.alloc)}
@@ -278,17 +395,20 @@
       const cats = [...new Set(calcCatOrder())].filter((n) => dated.some((t) => t.category === n));
       const max = Math.max(1, ...Object.values(byDay).flatMap((o) => Object.values(o)));
       const rad = (v) => 5 + 15 * Math.sqrt(v / max);
+      let splurge = null; // biggest single day-and-category in flexible spending
+      const fx = {}; dated.filter((t) => t.group === 'flexible').forEach((t) => { const k = `${+t.date.slice(8, 10)}|${t.category}`; fx[k] = (fx[k] || 0) + t.amount; });
+      Object.entries(fx).forEach(([k, v]) => { if (!splurge || v > splurge.v) { const [d, c] = k.split('|'); splurge = { d: +d, c, v }; } });
       const colorOf = calColor;
       const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
       let cells = names.map((n) => `<div class="calh">${n}</div>`).join('') + '<div class="calc empty"></div>'.repeat(lead);
       const tdy = today();
       for (let d = 1; d <= days; d++) {
         const o = byDay[d], tot = o ? sum(Object.values(o), (v) => v) : 0, iso = `${month}-${String(d).padStart(2, '0')}`;
-        const bubbles = o ? Object.entries(o).sort((a, b) => b[1] - a[1]).map(([n, v]) => `<i class="bub" data-cat="${esc(n)}" style="width:${rad(v) * 2}px;height:${rad(v) * 2}px;background:${colorOf(n)}" title="${esc(n)}: ${eur(v)}"></i>`).join('') : '';
+        const bubbles = o ? Object.entries(o).sort((a, b) => b[1] - a[1]).map(([n, v]) => `<i class="bub${splurge && splurge.d === d && splurge.c === n ? ' top' : ''}" data-cat="${esc(n)}" data-r="${rad(v)}" style="width:${rad(v) * 2}px;height:${rad(v) * 2}px;background:${colorOf(n)}" title="${esc(n)}: ${eur(v)}"></i>`).join('') : '';
         cells += `<button type="button" class="calc ${iso === tdy ? 'today' : ''} ${o ? 'has' : ''}" data-day="${iso}" style="--i:${d}"><span class="dn">${d}</span>${tot ? `<span class="dt">${eur(tot)}</span>` : ''}<span class="bubs">${bubbles}</span></button>`;
       }
       const tot = sum(dated, (t) => t.amount);
-      return `<div class="panel"><div class="panelhead"><div><div class="big">${eur(tot)}</div><div class="muted small">spent in ${esc(m.label)}${dated.length ? ` · bigger bubble = more spent on that category that day · click several days (or shift-click) to add them up` : ''}</div></div></div>
+      return `<div class="panel"><div class="panelhead"><div><div class="big">${eur(tot)}</div><div class="muted small">spent in ${esc(m.label)}${dated.length ? ` · bigger bubble = more spent on that category that day · click several days (or shift-click) to add them up` : ''}</div>${splurge ? `<div class="splurge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/></svg><span>Biggest splurge: <b>${esc(splurge.c)}</b>, ${splurge.d} ${esc(m.label.split(' ')[0])} · ${eur(splurge.v)}</span></div>` : ''}</div></div>
         <div class="calgrid">${cells}</div>
         <div class="callegend" id="legend"></div>
         ${undated ? `<div class="note">Plus ${eur(undated)} without a date (imported spreadsheet totals), not shown on the calendar.</div>` : ''}
@@ -302,9 +422,9 @@
     },
     goals() {
       const active = D.goals.filter((g) => g.status !== 'paused'), paused = D.goals.filter((g) => g.status === 'paused');
-      return `<div class="sec" style="padding-top:0">Active</div><div class="cardgrid">${active.map((g) => fundCard(g, true)).join('') || '<div class="empty">No active goals.</div>'}</div>
+      return `<div class="sec" style="padding-top:0">Active</div><div class="cardgrid">${active.map((g) => fundCard(g, true)).join('') || '<div class="empty">No active goals. Dream a little.</div>'}</div>
         ${paused.length ? `<div class="sec">Paused · not counted as a monthly obligation</div><div class="cardgrid">${paused.map((g) => fundCard(g, true)).join('')}</div>` : ''}
-        <div class="sec">Debts</div><div class="panel">${D.debts.length ? '' : '<div class="empty" style="padding:0">No debts tracked. 🎀</div>'}</div>`;
+        <div class="sec">Debts</div><div class="panel">${D.debts.length ? '' : '<div class="empty" style="padding:0">No debts tracked. Lovely.</div>'}</div>`;
     },
     insights(m, k) {
       const top = [...k.flex].sort((a, b) => b.actual - a.actual).filter((c) => c.actual > 0), max = top[0]?.actual || 1;
@@ -322,19 +442,19 @@
   function wireTransactions(m) {
     const draw = () => {
       const q = $('#q').value.toLowerCase();
-      const all = allTx(m).filter((t) => t.name.toLowerCase().includes(q));
+      const all = allTx(m, true).filter((t) => t.name.toLowerCase().includes(q));
       const byType = selTypes.size ? all.filter((t) => selTypes.has(t.group)) : all;
       $('#typechips').innerHTML = `<button class="chip ${selTypes.size ? '' : 'on'}" data-t="">All types</button>` +
-        GROUPS.filter((g) => all.some((t) => t.group === g.key) || selTypes.has(g.key)).map((g) => `<button class="chip ${selTypes.has(g.key) ? 'on' : ''}" data-t="${g.key}">${g.label}<small>${eur(sum(all.filter((t) => t.group === g.key), (t) => t.amount))}</small></button>`).join('');
+        ALLG.filter((g) => all.some((t) => t.group === g.key) || selTypes.has(g.key)).map((g) => `<button class="chip ${selTypes.has(g.key) ? 'on' : ''}" data-t="${g.key}">${g.label}<small>${eur(sum(all.filter((t) => t.group === g.key), (t) => t.amount))}</small></button>`).join('');
       const keys = [];
-      GROUPS.forEach((g) => { if (!selTypes.size || selTypes.has(g.key)) getGroup(m, g.key).forEach((c) => keys.push({ key: g.key + '|' + c.name, name: c.name })); });
+      ALLG.forEach((g) => { if (!selTypes.size || selTypes.has(g.key)) getGroup(m, g.key).forEach((c) => keys.push({ key: g.key + '|' + c.name, name: c.name })); });
       [...selCats].forEach((s) => { if (!keys.some((x) => x.key === s)) selCats.delete(s); });
       const inKey = (t) => t.group + '|' + t.category;
       const catTotal = (k) => sum(byType.filter((t) => inKey(t) === k), (t) => t.amount);
       $('#chips').innerHTML = `<button class="chip ${selCats.size ? '' : 'on'}" data-c="">All categories<small>${eur(sum(byType, (t) => t.amount))}</small></button>` +
         keys.filter((x) => catTotal(x.key) > 0 || selCats.has(x.key)).map((x) => `<button class="chip ${selCats.has(x.key) ? 'on' : ''}" data-c="${esc(x.key)}">${esc(x.name)}<small>${eur(catTotal(x.key))}</small></button>`).join('');
       const list = selCats.size ? byType.filter((t) => selCats.has(inKey(t))) : byType;
-      const spent = sum(list.filter((t) => t.group !== 'excess'), (t) => t.amount), set = sum(list.filter((t) => t.group === 'excess'), (t) => t.amount);
+      const spent = sum(list.filter((t) => t.group !== 'excess' && t.group !== 'income'), (t) => t.amount), set = sum(list.filter((t) => t.group === 'excess'), (t) => t.amount);
       const label = selCats.size ? [...selCats].map((s) => s.split('|')[1]).join(' + ') : selTypes.size ? [...selTypes].map((s) => GL[s]).join(' + ') : 'Everything';
       const names = [...selCats].map((s) => s.split('|')[1]);
       $('#txarea').innerHTML = `<div class="summary"><div><div class="muted small">Total spent · ${esc(label)}</div><div class="big">${eur(spent)}</div></div><div class="muted small">${list.length} transaction${list.length === 1 ? '' : 's'}${set ? ' · ' + eur(set) + ' set aside as excess' : ''}${selCats.size > 1 ? ' · ' + names.map((n, i) => `${esc(n)} ${eur(catTotal([...selCats][i]))}`).join(' · ') : ''}</div></div>` + txTable(list, { total: true, del: true });
@@ -364,6 +484,19 @@
     $('#fName').placeholder = inc ? 'e.g. Weekly allowance' : 'e.g. Condis';
     fillCats(t);
     $('#newCatWrap').hidden = $('#fCat').value !== '__new';
+    updJar();
+  }
+  // Income can come out of a sinking fund or goal jar (e.g. money used on a trip).
+  document.getElementById('catWrap').insertAdjacentHTML('beforebegin', '<label id="jarWrap" hidden>Comes out of a jar?<select id="fJar"></select></label>');
+  document.getElementById('fJar').addEventListener('change', () => updJar());
+  function updJar() {
+    const inc = $('#fType').value === 'income', j = inc ? $('#fJar').value : '';
+    $('#jarWrap').hidden = !inc;
+    if (j) { $('#catWrap').hidden = true; $('#newCatWrap').hidden = true; }
+    else if (inc) { $('#catWrap').hidden = false; $('#newCatWrap').hidden = $('#fCat').value !== '__new'; }
+  }
+  function fillJars(sel) {
+    $('#fJar').innerHTML = '<option value="">No, regular income</option>' + jarList().map(({ f, goal }) => `<option value="${esc(f.id)}"${sel === f.id ? ' selected' : ''}>${esc(f.name)}${goal ? ' (goal)' : ''}</option>`).join('');
   }
   function resetDialogFields() { $('#typeWrap').hidden = false; $('#dateWrap').hidden = false; $('#planWrap').hidden = true; $('#amtLabel').textContent = 'Amount (€)'; editingIncome = null; editingId = null; $('#formerr').textContent = ''; }
   function openDialog(tx) {
@@ -376,17 +509,19 @@
     $('#fType').value = tx ? tx.group : lastType; onType();
     if (tx) { $('#fDate').value = tx.date || month + '-01'; $('#fName').value = tx.name; $('#fAmount').value = tx.amount.toFixed(2).replace('.', ','); fillCats(tx.group, tx.category); $('#newCatWrap').hidden = true; }
     $('#saveNote').textContent = status === 'unsupported' ? 'This browser cannot write the file directly: changes are held here until you download data.js.' : '';
+    fillJars(tx && tx.fund); updJar();
     $('#dlg').showModal(); $('#fName').focus();
   }
   const num = (s) => Math.round(parseFloat(String(s || '0').replace(/\s/g, '').replace(',', '.')) * 100) / 100;
   async function submitForm(e) {
     e.preventDefault();
     const type = $('#fType').value, name = cap($('#fName').value), date = $('#fDate').value, amount = num($('#fAmount').value);
-    const category = $('#fCat').value === '__new' ? cap($('#fNewCat').value) : $('#fCat').value;
+    const jarId = type === 'income' ? $('#fJar').value : '', jar = jarList().find((x) => x.f.id === jarId);
+    const category = jar ? `From ${jar.f.name}` : $('#fCat').value === '__new' ? cap($('#fNewCat').value) : $('#fCat').value;
     const err = !name ? 'Please add a description.' : !/^\d{4}-\d{2}-\d{2}$/.test(date) ? 'Please pick a date.' : !(amount > 0) ? 'Please enter an amount above zero.' : !category ? 'Please choose or name a ' + (type === 'income' ? 'income source.' : 'category.') : '';
     if (err) { $('#formerr').textContent = err; return; }
     if (!(await ensureWritable())) return;
-    const op = { id: editingId || newId(), type, date, name, amount, category };
+    const op = { id: editingId || newId(), type, date, name, amount, category, ...(jar ? { fund: jar.f.id } : {}) };
     if (editingId) removeTxById(editingId);
     applyOp(op); await persist();
     $('#dlg').close(); month = date.slice(0, 7); lastType = type;
@@ -468,11 +603,33 @@
     month = key; location.hash = '#budget'; route(); toast(`${monthLabel(key)} created with last month's plan. Adjust it below.`); openBudgetEditor();
   }
 
-  const CAL_COLORS = ['#53001d', '#b5667a', '#b7863f', '#5f7d63', '#9a6fa3', '#d9a3ab', '#8a6d73', '#3f6b78', '#c98a5a', '#7a2a42', '#7f9a6c', '#a8434f', '#d1b36a', '#6b4a5a', '#e07a5f', '#4a5d8f'];
+  const CAL_COLORS = ['#53001d', '#e0344f', '#f0c94a', '#8fb573', '#9a6fa3', '#d9a3ab', '#3f6b78', '#c98a5a', '#7a2a42', '#b5667a', '#b5d18f', '#e8a23a', '#a8434f', '#6b4a5a', '#e07a5f', '#4a5d8f'];
   const calcCatOrder = () => { const out = []; Object.keys(D.months).sort().forEach((k) => GROUPS.filter((g) => g.key !== 'excess').forEach((g) => getGroup(D.months[k], g.key).forEach((c) => { if (!out.includes(c.name)) out.push(c.name); }))); return out; };
   let calSel = new Set(), calAnchor = null, calMonth = null, calClosed = new Set();
   const calColor = (n) => CAL_COLORS[calcCatOrder().indexOf(n) % CAL_COLORS.length];
+  function scatterBubbles() {
+    document.querySelectorAll('.calc .bubs').forEach((box) => {
+      const W = box.clientWidth, H = box.clientHeight; if (W < 20 || H < 20) return;
+      const bs = [...box.querySelectorAll('.bub')], k = Math.min(1, Math.min(W, H) * 0.36 / 20), placed = [];
+      let seed = 0; const day = +box.closest('.calc').dataset.day.slice(8); seed = day * 9301 + 49297;
+      const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
+      bs.forEach((b) => {
+        const r = Math.max(3, +b.dataset.r * k); b.style.width = b.style.height = r * 2 + 'px';
+        let best = null;
+        for (let i = 0; i < 60; i++) {
+          const x = r + rnd() * Math.max(1, W - 2 * r), y = r + rnd() * Math.max(1, H - 2 * r);
+          const clash = placed.reduce((m, p) => Math.max(m, p.r + r + 2 - Math.hypot(p.x - x, p.y - y)), -99);
+          if (!best || clash < best.c) best = { x, y, c: clash }; if (clash <= 0) break;
+        }
+        placed.push({ x: best.x, y: best.y, r }); b.style.left = best.x - r + 'px'; b.style.top = best.y - r + 'px';
+      });
+    });
+  }
+  let scatterT;
+  window.addEventListener('resize', () => { clearTimeout(scatterT); scatterT = setTimeout(scatterBubbles, 120); });
   function wireCalendar(m) {
+    requestAnimationFrame(scatterBubbles);
+    document.querySelectorAll('.calc.has').forEach((c) => c.addEventListener('click', () => { c.querySelectorAll('.bub').forEach((b, i) => { b.classList.remove('wob'); void b.offsetWidth; b.style.animationDelay = i * 40 + 'ms'; b.classList.add('wob'); }); }));
     if (calMonth !== month) { calSel = new Set(); calAnchor = null; calMonth = month; }
     const detail = $('#dayDetail'), tipText = 'Click a day to see its spending. Click several days to add them up, or shift-click to select a whole range (handy for a trip).';
     let focus = null;
@@ -532,10 +689,15 @@
     const keys = monthKeys();
     if (!D.months[month]) month = keys.slice(-1)[0];
     const id = (location.hash || '#overview').slice(1), v = views.find((x) => x[0] === id) || views[0];
+    syncFunds();
     const m = D.months[month], k = calc(m);
     $('#nav').innerHTML = views.map((x) => `<a href="#${x[0]}" class="${x[0] === v[0] ? 'active' : ''}"><span class="ico">${icon(x[0])}</span><span class="lbl" data-short="${x[2] === 'Transactions' ? 'Entries' : x[2] === 'Sinking funds' ? 'Funds' : ''}">${x[2]}</span></a>`).join('');
     $('#eyebrow').textContent = v[2] === 'Overview' ? 'Your monthly ledger' : v[2];
     $('#title').innerHTML = v[0] === 'overview' ? '<b>BURGUNDY.</b> <span>Money with intention</span>' : esc(v[3]);
+    let gr = $('#greet'); if (!gr) { gr = document.createElement('div'); gr.id = 'greet'; gr.className = 'greet'; $('#title').after(gr); }
+    const hr = new Date().getHours();
+    gr.textContent = v[0] !== 'overview' ? '' : hr >= 5 && hr < 12 ? 'Good morning.' : hr >= 12 && hr < 20 ? 'Good afternoon.' : hr >= 20 ? 'Good evening.' : 'Still up? The ledger is open.';
+    gr.hidden = !gr.textContent;
     $('#monthLabel').textContent = m.label;
     const i = keys.indexOf(month);
     $('#prev').disabled = i <= 0; $('#next').disabled = false;
